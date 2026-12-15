@@ -1,0 +1,13 @@
+PracticeCode for Windows x64, development preview
+
+This unsigned ZIP is for local testing. Extract the whole folder before running
+PracticeCode.exe. Do not use it as a supported Windows release yet.
+
+Test scope: open the First challenge: Chunked card, run the required Python
+checks with no network, and confirm code and progress after reopening. The app
+is designed to store your work under %LOCALAPPDATA%\PracticeCode.
+
+C++ is not included. Other exercises and runtimes are outside the guided smoke
+coverage. The bundle contains original course content only.
+
+Code: MIT. Lesson prose and diagrams: CC BY 4.0 (Nir Tuttnauer).
