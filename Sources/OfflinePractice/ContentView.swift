@@ -112,6 +112,9 @@ struct ContentView: View {
                     destination(.learning, symbol: "book.closed")
                 }
                 searchField
+                if store.showFirstExerciseGuide {
+                    firstExerciseGuide
+                }
                 if store.section == .learning {
                     if let course = store.activeCourse {
                         HStack {
@@ -236,6 +239,23 @@ struct ContentView: View {
                 .popover(isPresented: $showFilters) { filterControls.padding(20).frame(width: 300) }
         }
     }
+    private var firstExerciseGuide: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("First challenge: Chunked", systemImage: "flag.checkered")
+                .font(.callout.weight(.semibold))
+            Text("Split a sequence into chunks. Edit chunked in the code pane, then choose Run required checks (⌘Return). No internet needed.")
+                .font(.caption).foregroundStyle(FreeCodeTheme.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Your code saves locally. Use this card to return to the challenge after reopening.")
+                .font(.caption).foregroundStyle(FreeCodeTheme.secondary).fixedSize(horizontal: false, vertical: true)
+            Button(store.firstExerciseStatus == "In progress" ? "Continue challenge" : "Start challenge", action: store.startFirstExercise)
+                .controlSize(.small).disabled(store.running)
+                .accessibilityHint("Opens Chunked in Python Engineer")
+        }
+        .padding(12)
+        .background(FreeCodeTheme.editor, in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(FreeCodeTheme.border) }
+    }
+
     private var hasFilters: Bool { store.difficulty != "All difficulties" || store.topic != "All topics" || store.filter != "All problems" }
     private var filterControls: some View {
         VStack(alignment: .leading, spacing: 16) {
