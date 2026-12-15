@@ -34,7 +34,7 @@ def audit(data):
             assert set(map(int,manifest['steps']))<=ids
             allowed.add(f'learning/{course["id"]}/manifest.json')
             allowed.update(f'learning/{course["id"]}/{wid}.json' for wid in manifest['workspaces'])
-    actual={str(p.relative_to(data)) for p in data.rglob('*') if p.is_file()}
+    actual={p.relative_to(data).as_posix() for p in data.rglob('*') if p.is_file()}
     assert actual==allowed, f'Unexpected or missing data files: {sorted(actual^allowed)}'
     return dict(profile='public',courses=[c['name'] for c in courses],originalLearningSteps=len(ids),importedProblems=0,importedPlaylists=0,dataFiles=len(actual),
                 dataSHA256=hashlib.sha256(''.join(name+':'+hashlib.sha256((data/name).read_bytes()).hexdigest()+'\n' for name in sorted(actual)).encode()).hexdigest())
