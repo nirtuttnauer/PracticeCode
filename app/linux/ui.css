@@ -10,3 +10,8 @@
 .course-files { margin-bottom:8px; }
 #course-file { flex:1; min-width:140px; max-width:100%; }
 .course-actions button { font-size:12px; }
+
+#track-progress .first-exercise{display:flex;flex-direction:column;gap:8px;background:var(--editor);border:1px solid var(--border);border-radius:6px;padding:12px;margin-bottom:10px;color:var(--secondary)}
+#track-progress .first-exercise strong{color:var(--text);font-size:13px}
+#track-progress .first-exercise p{margin:0}
+#track-progress .first-exercise button{align-self:flex-start;border:1px solid var(--border);color:var(--text)}
