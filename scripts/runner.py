@@ -8,7 +8,10 @@ import json
 import os
 import platform
 import re
-import resource
+try:
+    import resource
+except ImportError:  # Windows has no setrlimit; see execute() for its limits.
+    resource = None
 import shutil
 import signal
 import subprocess
@@ -21,14 +24,92 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ACTIVE = None
 OUTPUT_LIMIT = 256_000
+_WINDOWS = sys.platform == 'win32'
+_JOB = None
+
+
+def _job():
+    """One kill-on-close job object per runner, so no descendant outlives a run (Windows)."""
+    global _JOB
+    if _JOB is not None:
+        return _JOB
+    import ctypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    from ctypes import wintypes
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise RuntimeError(f'Could not create a Windows job object (error {ctypes.get_last_error()}).')
+
+    class BasicLimit(ctypes.Structure):
+        _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
+                    ('LimitFlags', ctypes.c_uint32), ('MinimumWorkingSetSize', ctypes.c_size_t),
+                    ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', ctypes.c_uint32),
+                    ('Affinity', ctypes.c_size_t), ('PriorityClass', ctypes.c_uint32),
+                    ('SchedulingClass', ctypes.c_uint32)]
+
+    class IOCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint64) for name in
+                    ['ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount',
+                     'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount']]
+
+    class ExtendedLimit(ctypes.Structure):
+        _fields_ = [('BasicLimitInformation', BasicLimit), ('IoInfo', IOCounters),
+                    ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
+                    ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
+
+    info = ExtendedLimit()
+    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):  # JobObjectExtendedLimitInformation
+        kernel32.CloseHandle(job)
+        raise RuntimeError(f'Could not configure the Windows job object (error {ctypes.get_last_error()}).')
+    _JOB = job
+    return job
+
+
+def _assign_job(process):
+    import ctypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    from ctypes import wintypes
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x0101, False, process.pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+    if not handle:
+        raise RuntimeError(f'Could not open the run process (error {ctypes.get_last_error()}).')
+    try:
+        if not kernel32.AssignProcessToJobObject(_job(), handle):
+            raise RuntimeError(f'Could not supervise the run process (error {ctypes.get_last_error()}).')
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _terminate_tree(process):
+    if _WINDOWS:
+        import ctypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        from ctypes import wintypes
+        kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        global _JOB
+        if _JOB is not None:
+            kernel32.TerminateJobObject(_JOB, 1)
+            kernel32.CloseHandle(_JOB)
+            _JOB = None
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def cancel(*_):
     if ACTIVE is not None:
-        try:
-            os.killpg(ACTIVE.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        _terminate_tree(ACTIVE)
     raise SystemExit(130)
 
 
@@ -43,29 +124,65 @@ def execute(command, directory, stdin='', timeout=10, compiling=False):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as inp:
         inp.write(stdin.encode())
         inp.seek(0)
-        ACTIVE = subprocess.Popen(command, cwd=directory, stdin=inp, stdout=out,
-                                  stderr=subprocess.STDOUT,
-                                  preexec_fn=lambda: limits(120, 256 * 1024 * 1024) if compiling or timeout == 120 else limits())
-        deadline, failure = time.monotonic() + timeout, None
-        while ACTIVE.poll() is None:
-            if time.monotonic() > deadline:
-                failure = f'Time limit exceeded ({timeout}s).'
-            elif os.fstat(out.fileno()).st_size > OUTPUT_LIMIT:
-                failure = 'Output limit exceeded (256 KB).'
-            if failure:
-                os.killpg(ACTIVE.pid, signal.SIGKILL)
-                break
-            time.sleep(0.025)
-        ACTIVE.wait()
-        status = ACTIVE.returncode
-        # Descendants must not outlive a run, even when the parent exits first.
-        try:
-            os.killpg(ACTIVE.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        ACTIVE = None
-        out.seek(0)
-        output = out.read(OUTPUT_LIMIT).decode(errors='replace')
+        if _WINDOWS:
+            # Windows has no setrlimit: the output poll below caps output, the
+            # timeout caps wall time, and the job object retires the whole tree.
+            # Wait for assignment before starting the actual command. The gate
+            # lives outside the submission; the launcher exits if never released.
+            with tempfile.TemporaryDirectory(prefix='practicecode-job-') as staging:
+                gate = Path(staging) / 'ready'
+                launcher = (
+                    'import pathlib, subprocess, sys, time\n'
+                    'gate = pathlib.Path(sys.argv[1])\n'
+                    'deadline = time.monotonic() + 10\n'
+                    'while not gate.exists():\n'
+                    '    if time.monotonic() >= deadline: sys.exit(1)\n'
+                    '    time.sleep(0.01)\n'
+                    'sys.exit(subprocess.call(sys.argv[2:]))\n'
+                )
+                _job()
+                try:
+                    ACTIVE = subprocess.Popen([sys.executable, '-I', '-B', '-X', 'utf8', '-c', launcher, str(gate), *command],
+                                              cwd=directory, stdin=inp, stdout=out, stderr=subprocess.STDOUT,
+                                              creationflags=subprocess.CREATE_NO_WINDOW)
+                    _assign_job(ACTIVE)
+                    gate.touch()
+                    return _collect(out, timeout)
+                finally:
+                    if ACTIVE is not None:
+                        _terminate_tree(ACTIVE)
+                        if ACTIVE.poll() is None:
+                            ACTIVE.kill()
+                        ACTIVE.wait()
+                        ACTIVE = None
+                    elif _JOB is not None:
+                        _terminate_tree(None)
+        else:
+            ACTIVE = subprocess.Popen(command, cwd=directory, stdin=inp, stdout=out,
+                                      stderr=subprocess.STDOUT,
+                                      preexec_fn=lambda: limits(120, 256 * 1024 * 1024) if compiling or timeout == 120 else limits())
+        return _collect(out, timeout)
+
+
+def _collect(out, timeout):
+    global ACTIVE
+    deadline, failure = time.monotonic() + timeout, None
+    while ACTIVE.poll() is None:
+        if time.monotonic() > deadline:
+            failure = f'Time limit exceeded ({timeout}s).'
+        elif os.fstat(out.fileno()).st_size > OUTPUT_LIMIT:
+            failure = 'Output limit exceeded (256 KB).'
+        if failure:
+            _terminate_tree(ACTIVE)
+            break
+        time.sleep(0.025)
+    ACTIVE.wait()
+    status = ACTIVE.returncode
+    # Descendants must not outlive a run, even when the parent exits first.
+    _terminate_tree(ACTIVE)
+    ACTIVE = None
+    out.seek(0)
+    output = out.read(OUTPUT_LIMIT).decode(errors='replace')
     if failure:
         raise RuntimeError(failure + '\n' + output)
     if status:
@@ -76,10 +193,18 @@ def execute(command, directory, stdin='', timeout=10, compiling=False):
 def tool(name):
     runtimes = ROOT / 'runtimes'
     if runtimes.exists() or (ROOT.name == 'Resources' and ROOT.parent.name == 'Contents'):
-        java_home = 'java' if sys.platform.startswith('linux') else 'java/Contents/Home'
-        paths = {'node': 'node/bin/node', 'java': f'{java_home}/bin/java',
-                 'javac': f'{java_home}/bin/javac', 'clang++': 'bin/clang++'}
-        candidate = runtimes / platform.machine() / paths[name]
+        if _WINDOWS:
+            if name == 'clang++':
+                raise RuntimeError('C++ is outside the scope of this Windows preview.')
+            machine = {'AMD64': 'x86_64', 'ARM64': 'arm64'}.get(platform.machine(), platform.machine())
+            paths = {'node': 'node/node.exe', 'java': 'java/bin/java.exe',
+                     'javac': 'java/bin/javac.exe'}
+        else:
+            machine = platform.machine()
+            java_home = 'java' if sys.platform.startswith('linux') else 'java/Contents/Home'
+            paths = {'node': 'node/bin/node', 'java': f'{java_home}/bin/java',
+                     'javac': f'{java_home}/bin/javac', 'clang++': 'bin/clang++'}
+        candidate = runtimes / machine / paths[name]
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
         raise RuntimeError(f'Bundled {name} is missing. Reinstall PracticeCode from the full package.')
