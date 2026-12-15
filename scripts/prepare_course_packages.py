@@ -70,5 +70,5 @@ def prepare(platform):
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--platform',choices=['macos-arm64','macos-x86_64','linux-x86_64'],required=True)
+    parser.add_argument('--platform',choices=["macos-arm64", "macos-x86_64", "linux-x86_64", "windows-x86_64"],required=True)
     prepare(parser.parse_args().platform)
