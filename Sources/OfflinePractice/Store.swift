@@ -173,6 +173,27 @@ final class Store {
         guard section == .learning, !running, saveNow() else { return }
         clearFiltersAndSelect()
     }
+
+    /// The guided first exercise: one Python Engineer exercise a new user can complete offline.
+    private var firstExerciseCourse: LearningCourse? {
+        learningCourses.first { $0.id == "python-engineer" && $0.questionIDs.contains(-3001) }
+    }
+    var firstExerciseID: Int? {
+        firstExerciseCourse != nil && courseSteps["-3001"] != nil && learningCatalog.contains { $0.id == -3001 } ? -3001 : nil
+    }
+    var firstExerciseStatus: String { firstExerciseID.flatMap { progress[String($0)]?.status } ?? "Unstarted" }
+    var showFirstExerciseGuide: Bool { firstExerciseID != nil && firstExerciseStatus != "Solved" }
+    func startFirstExercise() {
+        guard !running, let course = firstExerciseCourse, let id = firstExerciseID, saveNow() else { return }
+        section = .learning
+        selectedCourse = course.id
+        search = ""
+        difficulty = "All difficulties"
+        topic = "All topics"
+        filter = "All problems"
+        select(id)
+        if selection == id { statementTab = "Description" }
+    }
     func updateDesign(_ design: DesignWorkspace) {
         guard isSystemDesign, activeKey != nil, !running else { return }
         workspace.design = design
