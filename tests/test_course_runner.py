@@ -89,4 +89,24 @@ class CourseRunnerTests(unittest.TestCase):
             self.assertNotEqual(store.progress()[str(self.step['id'])]['status'],'Solved')
 
 
+
+
+class WindowsJobLimitTests(unittest.TestCase):
+    """The job object's limits are built the same way on every platform; only Windows applies them."""
+
+    def test_limits_cover_memory_processes_and_kill_on_close(self):
+        import ctypes
+        import runner
+        if ctypes.sizeof(ctypes.c_void_p)==8:
+            self.assertEqual(ctypes.sizeof(runner._ExtendedLimit),144)  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION on x64
+        for large in (False,True):
+            info=runner.job_limits(large)
+            flags=info.BasicLimitInformation.LimitFlags
+            for flag in (0x2000,0x0200,0x0008):  # kill on close, job memory, active processes
+                self.assertTrue(flags&flag,hex(flag))
+            self.assertEqual(info.JobMemoryLimit,runner.JOB_MEMORY_BYTES_LARGE if large else runner.JOB_MEMORY_BYTES)
+            self.assertEqual(info.BasicLimitInformation.ActiveProcessLimit,runner.JOB_PROCESSES_LARGE if large else runner.JOB_PROCESSES)
+        self.assertGreater(runner.JOB_MEMORY_BYTES_LARGE,runner.JOB_MEMORY_BYTES)
+
+
 if __name__=='__main__':unittest.main()

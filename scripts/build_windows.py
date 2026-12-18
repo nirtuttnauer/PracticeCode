@@ -17,6 +17,12 @@ import prepare_course_packages
 import prepare_runtimes as shared
 
 ROOT = Path(__file__).resolve().parent.parent
+WINDOWS_APP = ROOT / 'app/windows'
+# The UI and backend are the Linux app's files, copied at build time like build_linux.py does.
+# app/windows holds only what differs on Windows: its Electron main process and package files.
+SHARED_APP = ROOT / 'app/linux'
+SHARED_FILES = ['preload.cjs', 'backend.py', 'design.py', 'index.html', 'ui.css']
+WINDOWS_FILES = ['package.json', 'main.cjs', 'renderer.js']
 LOCK = ROOT / 'packaging/windows-runtimes-lock.json'
 STAGE = ROOT / 'dist/windows-input'
 RELEASE = STAGE / 'PracticeCode-windows-x86_64'
@@ -52,14 +58,17 @@ def build(make_zip=False):
     if not npm:
         raise RuntimeError('Install Node.js/npm before building.')
     shared.CACHE.mkdir(parents=True, exist_ok=True)
-    subprocess.run([npm, 'run', '--prefix', str(ROOT / 'app/windows'), 'build'], check=True)
+    # Bundles app/linux/ui.js; its imports resolve from app/windows/node_modules (npm ci there).
+    env = dict(os.environ, NODE_PATH=str(WINDOWS_APP / 'node_modules'))
+    subprocess.run([npm, 'run', '--prefix', str(WINDOWS_APP), 'build'], check=True, env=env)
     if STAGE.exists():
         shutil.rmtree(STAGE)
     app = RELEASE / 'resources/app'
     app.mkdir(parents=True)
-    for name in ['package.json', 'main.cjs', 'preload.cjs', 'backend.py', 'design.py',
-                 'index.html', 'ui.css', 'renderer.js']:
-        shutil.copy2(ROOT / 'app/windows' / name, app / name)
+    for name in SHARED_FILES:
+        shutil.copy2(SHARED_APP / name, app / name)
+    for name in WINDOWS_FILES:
+        shutil.copy2(WINDOWS_APP / name, app / name)
     shutil.copy2(ROOT / 'assets/practicecode-icon-v2.png', app / 'icon.png')
     bundle = RELEASE / 'resources/bundle'
     stage_content.stage(bundle / 'data', 'public')

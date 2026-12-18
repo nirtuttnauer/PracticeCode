@@ -5,7 +5,7 @@
   "private": true,
   "main": "main.cjs",
   "scripts": {
-    "build": "esbuild ui.js --bundle --format=iife --target=chrome130 --outfile=renderer.js"
+    "build": "esbuild ../linux/ui.js --bundle --format=iife --target=chrome130 --outfile=renderer.js"
   },
   "dependencies": {
     "@codemirror/commands": "6.11.1",

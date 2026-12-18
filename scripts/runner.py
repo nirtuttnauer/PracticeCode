@@ -3,6 +3,7 @@
 import argparse
 import ast
 import collections
+import ctypes
 import inspect
 import json
 import os
@@ -28,14 +29,62 @@ _WINDOWS = sys.platform == 'win32'
 _JOB = None
 
 
-def _job():
-    """One kill-on-close job object per runner, so no descendant outlives a run (Windows)."""
+# Windows job object limits, the counterpart of the rlimits in limits(). Memory is the committed
+# memory of the whole process tree; the process count includes the small launcher that waits for
+# the run to be placed in the job. Compiles and course checks (pytest) get the larger budget, as
+# they get the larger CPU and file limits on Unix.
+JOB_MEMORY_BYTES = 1024 * 1024 * 1024
+JOB_MEMORY_BYTES_LARGE = 2048 * 1024 * 1024
+JOB_PROCESSES = 16
+JOB_PROCESSES_LARGE = 64
+_JOB_OBJECT_LIMIT_ACTIVE_PROCESS = 0x0008
+_JOB_OBJECT_LIMIT_JOB_MEMORY = 0x0200
+_JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION = 0x0400
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+
+
+class _BasicLimit(ctypes.Structure):
+    _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
+                ('LimitFlags', ctypes.c_uint32), ('MinimumWorkingSetSize', ctypes.c_size_t),
+                ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', ctypes.c_uint32),
+                ('Affinity', ctypes.c_size_t), ('PriorityClass', ctypes.c_uint32),
+                ('SchedulingClass', ctypes.c_uint32)]
+
+
+class _IOCounters(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in
+                ['ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount',
+                 'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount']]
+
+
+class _ExtendedLimit(ctypes.Structure):
+    _fields_ = [('BasicLimitInformation', _BasicLimit), ('IoInfo', _IOCounters),
+                ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
+                ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
+
+
+def job_limits(large=False):
+    """JOBOBJECT_EXTENDED_LIMIT_INFORMATION for one run: kill the tree on close, cap its memory
+    and how many processes it may have at once, and fail a crashing process instead of opening
+    an error dialog."""
+    info = _ExtendedLimit()
+    info.BasicLimitInformation.LimitFlags = (
+        _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | _JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        | _JOB_OBJECT_LIMIT_JOB_MEMORY | _JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION)
+    info.BasicLimitInformation.ActiveProcessLimit = JOB_PROCESSES_LARGE if large else JOB_PROCESSES
+    info.JobMemoryLimit = JOB_MEMORY_BYTES_LARGE if large else JOB_MEMORY_BYTES
+    return info
+
+
+def _job(large=False):
+    """One kill-on-close job object per run, so no descendant outlives it and the tree stays
+    within job_limits() (Windows only)."""
     global _JOB
     if _JOB is not None:
         return _JOB
-    import ctypes
-    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     from ctypes import wintypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
     kernel32.CreateJobObjectW.restype = wintypes.HANDLE
     kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
@@ -43,27 +92,9 @@ def _job():
     job = kernel32.CreateJobObjectW(None, None)
     if not job:
         raise RuntimeError(f'Could not create a Windows job object (error {ctypes.get_last_error()}).')
-
-    class BasicLimit(ctypes.Structure):
-        _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
-                    ('LimitFlags', ctypes.c_uint32), ('MinimumWorkingSetSize', ctypes.c_size_t),
-                    ('MaximumWorkingSetSize', ctypes.c_size_t), ('ActiveProcessLimit', ctypes.c_uint32),
-                    ('Affinity', ctypes.c_size_t), ('PriorityClass', ctypes.c_uint32),
-                    ('SchedulingClass', ctypes.c_uint32)]
-
-    class IOCounters(ctypes.Structure):
-        _fields_ = [(name, ctypes.c_uint64) for name in
-                    ['ReadOperationCount', 'WriteOperationCount', 'OtherOperationCount',
-                     'ReadTransferCount', 'WriteTransferCount', 'OtherTransferCount']]
-
-    class ExtendedLimit(ctypes.Structure):
-        _fields_ = [('BasicLimitInformation', BasicLimit), ('IoInfo', IOCounters),
-                    ('ProcessMemoryLimit', ctypes.c_size_t), ('JobMemoryLimit', ctypes.c_size_t),
-                    ('PeakProcessMemoryUsed', ctypes.c_size_t), ('PeakJobMemoryUsed', ctypes.c_size_t)]
-
-    info = ExtendedLimit()
-    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):  # JobObjectExtendedLimitInformation
+    info = job_limits(large)
+    if not kernel32.SetInformationJobObject(job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                                            ctypes.byref(info), ctypes.sizeof(info)):
         kernel32.CloseHandle(job)
         raise RuntimeError(f'Could not configure the Windows job object (error {ctypes.get_last_error()}).')
     _JOB = job
@@ -126,7 +157,8 @@ def execute(command, directory, stdin='', timeout=10, compiling=False):
         inp.seek(0)
         if _WINDOWS:
             # Windows has no setrlimit: the output poll below caps output, the
-            # timeout caps wall time, and the job object retires the whole tree.
+            # timeout caps wall time, and the job object caps memory and process
+            # count and retires the whole tree.
             # Wait for assignment before starting the actual command. The gate
             # lives outside the submission; the launcher exits if never released.
             with tempfile.TemporaryDirectory(prefix='practicecode-job-') as staging:
@@ -140,7 +172,7 @@ def execute(command, directory, stdin='', timeout=10, compiling=False):
                     '    time.sleep(0.01)\n'
                     'sys.exit(subprocess.call(sys.argv[2:]))\n'
                 )
-                _job()
+                _job(large=compiling or timeout == 120)
                 try:
                     ACTIVE = subprocess.Popen([sys.executable, '-I', '-B', '-X', 'utf8', '-c', launcher, str(gate), *command],
                                               cwd=directory, stdin=inp, stdout=out, stderr=subprocess.STDOUT,

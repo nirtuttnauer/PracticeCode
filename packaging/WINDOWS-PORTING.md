@@ -1,6 +1,6 @@
 # Windows x64 guided-preview draft
 
-Public PracticeCode only. Local work based on `290e69ce2fa5fa73a2df65e86a4312813b481bf0`. It adds the Windows Electron app without changing the macOS or Linux app sources. Windows carries the same Chunked guide and local-save flow. This is not a release or a claim of Windows support.
+Public PracticeCode only. Local work based on `290e69ce2fa5fa73a2df65e86a4312813b481bf0`. It adds the Windows Electron app without changing the macOS or Linux app sources. `app/windows` holds only what differs on Windows (`main.cjs` and the package files); `scripts/build_windows.py` copies the UI and backend from `app/linux` at build time and bundles `app/linux/ui.js`, so both apps ship the same UI. Windows carries the same Chunked guide and local-save flow. This is not a release or a claim of Windows support.
 
 ## Build and test
 
