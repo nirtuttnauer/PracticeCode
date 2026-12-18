@@ -1,0 +1,34 @@
+{
+  "platform": "windows-x86_64",
+  "retrievedAt": "2026-12-15",
+  "packages": [
+    {
+      "name": "electron",
+      "version": "45.0.0",
+      "filename": "electron-v45.0.0-win32-x64.zip",
+      "url": "https://github.com/electron/electron/releases/download/v45.0.0/electron-v45.0.0-win32-x64.zip",
+      "sha256": "ae53887a23bb640369c93dbd38c408a2af5c0deb86f2fa76c6c244cb444b7f47"
+    },
+    {
+      "name": "python",
+      "version": "3.12.15",
+      "filename": "cpython-3.12.15+20261020-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261020/cpython-3.12.15+20261020-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
+      "sha256": "09d9f924296a094c6bd6e7ad22548433b0707064bae56bb43ee591a2d75f4177"
+    },
+    {
+      "name": "node",
+      "version": "24.22.1",
+      "filename": "node-v24.22.1-win-x64.zip",
+      "url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-win-x64.zip",
+      "sha256": "d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5"
+    },
+    {
+      "name": "java",
+      "version": "21.0.12.1+1",
+      "filename": "OpenJDK21U-jdk_x64_windows_hotspot_21.0.12.1_1.zip",
+      "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk_x64_windows_hotspot_21.0.12.1_1.zip",
+      "sha256": "f9d6e191ab098c0d416e7d588a24420a8621cd2f4720dab2459b8b7b2d2d8b4e"
+    }
+  ]
+}

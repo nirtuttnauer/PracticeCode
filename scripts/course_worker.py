@@ -53,7 +53,7 @@ def main():
                 if action == 'learner':
                     selectors = [str(p) for p in submission.rglob('test_learner*.py')]
                     if not selectors: raise ValueError('Create test_learner.py to run your own tests.')
-                args = ['-q','--tb=short','-p','no:cacheprovider','--rootdir',str(trusted),'-c','/dev/null','--junitxml',request['report']]
+                args = ['-q','--tb=short','-p','no:cacheprovider','--rootdir',str(trusted),'-c',request['config'],'--junitxml',request['report']]
                 args += ['-m', 'benchmark' if action=='benchmark' else 'not benchmark']
                 args += selectors
                 code = int(pytest.main(args))

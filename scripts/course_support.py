@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import sys
 import tempfile
@@ -13,11 +14,25 @@ def validate_files(files):
     if not isinstance(files, dict) or not 1 <= len(files) <= 200:
         raise ValueError('A course workspace needs 1–200 text files.')
     total = 0
+    windows_paths = {}
     for name, content in files.items():
         if not isinstance(name, str): raise ValueError('File names must be text.')
         path = PurePosixPath(name)
         if not isinstance(name, str) or not name or '\\' in name or path.is_absolute() or any(p in {'..', '.', ''} or p.startswith('.') for p in name.split('/')):
             raise ValueError('Use relative file names without hidden directories or parent paths.')
+        if sys.platform == 'win32':
+            for component in path.parts:
+                stem = component.split('.')[0].rstrip(' ').upper()
+                if (re.search(r'[<>:"|?*\x00-\x1f]', component) or component.endswith((' ', '.'))
+                        or stem in {'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$'}
+                        or re.fullmatch(r'(COM|LPT)[0-9¹²³]', stem)):
+                    raise ValueError('Use a filename that is valid on Windows.')
+            # Windows may treat differently cased files and folders as the same path.
+            for prefix, is_file in [(str(path), True), *((str(p), False) for p in path.parents if str(p) != '.')]:
+                key = prefix.casefold()
+                if key in windows_paths and windows_paths[key] != (prefix, is_file):
+                    raise ValueError('Choose distinct file and folder names on Windows.')
+                windows_paths[key] = (prefix, is_file)
         if len(name) > 240 or path.suffix not in {'.py', '.md', '.toml', '.json', '.txt', '.html', '.sql', '.yaml', '.yml', '.css', '.svg'}:
             raise ValueError('Use a supported source, documentation, template, or data file.')
         if not isinstance(content, str) or len(content.encode()) > 1_000_000:
@@ -72,6 +87,8 @@ def run(request, execute, learning):
             target.write_text(content)
         trusted = root / 'trusted'
         trusted.mkdir()
+        config = root / 'required-checks.ini'
+        config.write_text('[pytest]\n', encoding='utf-8')
         (root/'pyproject.toml').write_text('[project]\nname = "python-engineer"\nversion = "0.1.0"\ndependencies = []\n[project.optional-dependencies]\ndev = ["pytest>=8.0", "hypothesis>=6.100"]\n')
         (root/'courselib.py').write_text('# Python Engineer course fixture; the execution loader is in trusted/.\n')
         for name, content in workspace['tests'].items():
@@ -83,10 +100,10 @@ def run(request, execute, learning):
             (trusted/'courselib.py').write_text('import importlib\ndef impl(number):\n    return importlib.import_module("exercises_" + number)\n')
         payload = dict(submission=str(submission), trusted=str(trusted), action=action,
                        selectors=step['selectors'], kind=workspace['kind'], module=workspace.get('module'),
-                       demo=workspace['demo'], report=str(root/'report.xml'), result=str(root/'worker-result.json'))
+                       demo=workspace['demo'], config=str(config), report=str(root/'report.xml'), result=str(root/'worker-result.json'))
         path = root / 'request.json'
         path.write_text(json.dumps(payload))
-        output = execute([sys.executable, '-I', '-B', str(Path(__file__).with_name('course_worker.py')), str(path)], root, timeout=120)
+        output = execute([sys.executable, '-I', '-B', '-X', 'utf8', str(Path(__file__).with_name('course_worker.py')), str(path)], root, timeout=120)
         result = json.loads((root/'worker-result.json').read_text())
         cases = result.get('cases', [])
         success = result.get('exitCode') == 0 and (action != 'check' or bool(cases) and all(c['passed'] for c in cases))
